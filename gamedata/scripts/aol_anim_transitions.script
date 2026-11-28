@@ -89,7 +89,7 @@ local function walk_ffi(nri)
     timer:start()
     local lines = 0
     for k = 1, #hud do
-        local section = nri.name(sections[hud[k]])
+        local section = nri.section_name(sections[hud[k]])
         local records, in_section = nri.lines(ini_items, section)
         if records then
             for j = 0, in_section - 1 do
