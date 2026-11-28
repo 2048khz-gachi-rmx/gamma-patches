@@ -138,20 +138,11 @@ for k,v in pairs(notes) do
 end
 
 -- local ini_instruments = ini_file_ex("plugins\\playable_piano\\instruments\\instrument_piano.ltx")
-local ini_instruments = ini_file_ex("plugins\\playable_piano\\instruments\\instruments.ltx")
 local instruments = {}
 local note2snd = {}
 -- for i, note_str in ipairs(notes) do
 -- 	note2snd[note_str] = ini_instruments:r_string_ex("instrument_piano", note_str)
 -- end
-for i, section in pairs(ini_instruments:get_sections()) do
-	instruments[i] = {}
-	instruments[i]["name"] = ini_instruments:r_string_ex(section, "name")
-	for _, note_str in ipairs(notes) do
-		instruments[i][note_str] = ini_instruments:r_string_ex(section, note_str)
-	end
-end
-note2snd = instruments[1]
 
 local dik2note = {
 	[DIK_keys.DIK_1] = "C2",
@@ -468,10 +459,30 @@ local function parse_chart(text)
 end
 
 
-local ini_sheets = ini_file_ex("plugins\\playable_piano\\sheets\\sheets.ltx")
+-- neXt-Ray: the piano's tables are built when the piano is first opened, not at every level load. Nothing else in
+-- the game reads them, and building them reads every installed sheet; a load that never touches a piano should not
+-- pay for the songs. Every call after the first is one comparison.
+local piano_ready = false
+local ini_instruments, ini_sheets, tags, tag2sheets
+
+local function load_piano_tables()
+	if piano_ready then return end
+	piano_ready = true
+
+	ini_instruments = ini_file_ex("plugins\\playable_piano\\instruments\\instruments.ltx")
+	for i, section in pairs(ini_instruments:get_sections()) do
+		instruments[i] = {}
+		instruments[i]["name"] = ini_instruments:r_string_ex(section, "name")
+		for _, note_str in ipairs(notes) do
+			instruments[i][note_str] = ini_instruments:r_string_ex(section, note_str)
+		end
+	end
+	note2snd = instruments[1]
+
+ini_sheets = ini_file_ex("plugins\\playable_piano\\sheets\\sheets.ltx")
 -- local tags = getTags()
 -- local tag2sheets = {}
-local tags, tag2sheets = getTags()
+	tags, tag2sheets = getTags()
 
 local i = 1
 for _, section in pairs(ini_sheets:get_sections()) do
@@ -524,9 +535,11 @@ for _, section in pairs(ini_sheets:get_sections()) do
 	end
 	i = i + 1
 end
+end
 
 -- Functions for autoplaying music
 function PlaySound(note)
+	load_piano_tables()
 	-- Transpose note
 	local i = note2i[note]
 	i = i + transpose
@@ -548,6 +561,7 @@ local prev_part = nil
 
 
 function UpdateChartMetadata()
+	load_piano_tables()
 	bpm = sheets[sheets_index].bpm
 	transpose = sheets[sheets_index].transpose
 	music_index = 1
@@ -567,6 +581,7 @@ function UpdateChartMetadata()
 	end
 end
 function IterateOverChart()
+	load_piano_tables()
 	-- printf("IterateOverChart")
 	local music_chart = sheets[sheets_index].chart
 	if music_index == nil then
@@ -657,6 +672,7 @@ function UIFurniturePiano:__finalize()
 end
 
 function UIFurniturePiano:InitControls()
+	load_piano_tables()
 	self:SetWndRect(Frect():set(0,0,1024,768))
 	self.wide = (device().width/device().height) > (1024/768 + 0.01)
 	
@@ -861,6 +877,7 @@ function UIFurniturePiano:UpdateVolume()
 end
 
 function UIFurniturePiano:OnInstrumentSelect()
+	load_piano_tables()
 	-- printf("OnInstrumentSelect()")
 	local instrument_id = self.instrument_select:CurrentID()
 	local note_sounds = instruments[instrument_id]
@@ -891,6 +908,7 @@ function UIFurniturePiano:OnSheetSelect()
 end
 
 function UIFurniturePiano:OnTagSelect()
+	load_piano_tables()
 	local tags = {}
 	for i=1,#self.tag_checkboxes do
 		local is_checked = self.tag_checkboxes[i].check:GetCheck()
@@ -1108,6 +1126,7 @@ end
 
 -------
 function start_dialog(obj_id)
+	load_piano_tables()
 	-- printf("awf")
 	if (GUI == nil) then
 		GUI = UIFurniturePiano()
