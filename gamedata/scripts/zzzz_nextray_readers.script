@@ -103,15 +103,17 @@ _G.nextray_readers_bench = function()
 	end
 
 	local function time(label, f, count)
-		local started = os.clock()
+		-- the engine's timer reports microseconds; os.clock() is a millisecond at best and made these numbers noise
+		local timer = profile_timer()
+		timer:start()
 		for i = 1, count do
 			f()
 		end
-		local seconds = os.clock() - started
-		msg("bench %-22s %7.1f ns/read", label, seconds * 1e9 / count)
+		timer:stop()
+		msg("bench %-22s %7.1f ns/read", label, timer:time() * 1000 / count)
 	end
 
-	local count = 200000
+	local count = 1000000
 	local bench_value = reader_value(nil)
 	if forked_readers then
 		time("_g_patches (before)", function() return forked_readers.string(ini, section, line, "x") end, count)
@@ -119,9 +121,11 @@ _G.nextray_readers_bench = function()
 	time("without the guard", function() return bench_value(ini, section, line, "x") end, count)
 	time("installed", function() return ini_file.r_string_ex(ini, section, line, "x") end, count)
 
-	local started = os.clock()
+	local timer = profile_timer()
+	timer:start()
 	for i = 1, count do
 		ini:r_value_ex(section, line, "")
 	end
-	msg("bench %-22s %7.1f ns/read", "r_value_ex alone", (os.clock() - started) * 1e9 / count)
+	timer:stop()
+	msg("bench %-22s %7.1f ns/read", "r_value_ex alone", timer:time() * 1000 / count)
 end
