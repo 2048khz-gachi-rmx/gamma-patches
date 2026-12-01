@@ -28,7 +28,7 @@ local function fallback()
 end
 
 local nri = nextray_ini
-if not (nri and ini_sys and type(ini_sys.sections_view) == "function") then
+if not (nri and ini_sys and type(ini_sys.sections_into) == "function") then
 	fallback()
 	return
 end
