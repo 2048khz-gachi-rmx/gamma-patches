@@ -112,7 +112,8 @@ scan.each = function(fn)
 end
 scan.ready = true
 
-nextray_sysscan = scan
+-- _G: a bare assignment lands in this chunk's namespace environment, which is not what the other scripts read
+_G.nextray_sysscan = scan
 
 log(string.format("* [neXt-Ray perf] sysscan: %d sections, %d with kind, %d with tier, %d quest items, %.2f ms",
 	count, count_of(kinds), count_of(tiers), count_of(quests), timer:time() / 1000))
