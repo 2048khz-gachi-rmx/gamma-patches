@@ -50,9 +50,14 @@ local nri = {}
 local SECT = ffi.typeof("nextray_ini_sect*")
 local LINE = ffi.typeof("nextray_ini_line*")
 
--- One buffer per kind, owned here and grown as needed; the engine writes into it and keeps nothing
+-- One buffer per kind, owned here and grown as needed. The engine writes what fits and answers the full count, so a
+-- normal section costs one call: the buffers start generous (a section rarely has more than 2048 lines) and are only
+-- replaced when a section or file outgrows them, which costs one extra call for that one file
 local section_buf, section_cap = nil, 0
 local line_buf, line_cap = nil, 0
+
+local SECTION_CAP = 8192	-- 128 KB: a file with more sections than this (system.ltx has 22k) grows it once, per target
+local LINE_CAP = 2048		-- 49 KB
 
 -- the address of an ffi array as the integer the engine takes (exact: user addresses are far below 2^53)
 local function address_of(buffer)
@@ -61,30 +66,40 @@ end
 
 -- every section of the file, as an array of { name, len }, plus their count
 function nri.sections(ini)
-	local count = ini:sections_into(0, 0)
+	if not section_buf then
+		section_cap = SECTION_CAP
+		section_buf = ffi.new("nextray_ini_sect[?]", section_cap)
+	end
+
+	local count = ini:sections_into(address_of(section_buf), section_cap)
 	if count == 0 then
 		return nil, 0
 	end
 	if count > section_cap then
-		section_cap = count * 2
+		section_cap = count
 		section_buf = ffi.new("nextray_ini_sect[?]", section_cap)
+		ini:sections_into(address_of(section_buf), section_cap)
 	end
-	ini:sections_into(address_of(section_buf), section_cap)
 	return ffi.cast(SECT, section_buf), count
 end
 
 -- the lines of one section, as an array of { name, value, name_len, value_len }, plus their count
 function nri.lines(ini, section)
-	-- the engine checks the section exists: a missing one answers 0 and nothing is written
-	local count = ini:lines_into(section, 0, 0)
+	if not line_buf then
+		line_cap = LINE_CAP
+		line_buf = ffi.new("nextray_ini_line[?]", line_cap)
+	end
+
+	-- the engine checks the section exists: a missing one answers 0 and writes nothing
+	local count = ini:lines_into(section, address_of(line_buf), line_cap)
 	if count == 0 then
 		return nil, 0
 	end
 	if count > line_cap then
-		line_cap = count * 2
+		line_cap = count
 		line_buf = ffi.new("nextray_ini_line[?]", line_cap)
+		ini:lines_into(section, address_of(line_buf), line_cap)
 	end
-	ini:lines_into(section, address_of(line_buf), line_cap)
 	return ffi.cast(LINE, line_buf), count
 end
 
