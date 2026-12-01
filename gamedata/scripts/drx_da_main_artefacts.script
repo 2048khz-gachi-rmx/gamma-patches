@@ -11,15 +11,17 @@
 -- section's kind/tier/quest_item - two Lua calls and a luabind call each, 2 times over in one level load. They now
 -- read aaaa_nextray_sysscan's tables, which one pass over the ini-as-memory records fills (aaaa_nextray_ini.script).
 -- Same predicates, same order, same defaults; without that library they fall back to SYS_GetParam.
-local sec_scan = nextray_sysscan
-if not sec_scan then
-	sec_scan = {
-		kind = function(sec) return SYS_GetParam(0, sec, "kind", "") end,
-		tier = function(sec) return SYS_GetParam(2, sec, "tier", 1) end,
-		quest = function(sec) return SYS_GetParam(1, sec, "quest_item", false) end,
-		each = function(fn) ini_sys:section_for_each(function(sec) fn(sec) return false end) end,
-	}
-end
+-- Resolved at call time, not captured here: whichever of the two files the load order over $game_scripts$ reaches
+-- first must not pin the other's absence forever.
+local function scan_lib() return nextray_sysscan end
+local sec_scan = nextray_sysscan or {
+	kind = function(sec) local m = scan_lib() if m then return m.kind(sec) end return SYS_GetParam(0, sec, "kind", "") end,
+	tier = function(sec) local m = scan_lib() if m then return m.tier(sec) end return SYS_GetParam(2, sec, "tier", 1) end,
+	quest = function(sec) local m = scan_lib() if m then return m.quest(sec) end return SYS_GetParam(1, sec, "quest_item", false) end,
+	each = function(fn) local m = scan_lib() if m then return m.each(fn) end return ini_sys:section_for_each(function(sec) fn(sec) return false end) end,
+}
+log(string.format("* [neXt-Ray perf] drx_da_main_artefacts: using %s (nextray_sysscan %s)",
+	nextray_sysscan and "nextray_sysscan" or "the SYS_GetParam proxy", nextray_sysscan and "present" or "missing"))
 
 
 -- Build a table of allowed artefacts
