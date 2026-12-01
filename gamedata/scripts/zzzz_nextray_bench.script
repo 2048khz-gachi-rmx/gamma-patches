@@ -130,8 +130,8 @@ msg("version %s loaded; run_string nextray_bench()", VERSION)
 function nextray_bench_ini_ffi()
 	local nri = nextray_ini
 	local ini = ini_file("system.ltx")
-	if not nri or type(ini.sections_view) ~= "function" or type(ini.lines_view) ~= "function" then
-		msg("ini ffi: not available (library %s, natives %s)", tostring(nri ~= nil), tostring(type(ini.sections_view)))
+	if not nri or type(ini.sections_into) ~= "function" or type(ini.lines_into) ~= "function" then
+		msg("ini ffi: not available (library %s, natives %s)", tostring(nri ~= nil), tostring(type(ini.sections_into)))
 		return
 	end
 
@@ -142,7 +142,7 @@ function nextray_bench_ini_ffi()
 	timer:stop()
 	local ms_sections = timer:time() / 1000
 	if not sections then
-		msg("ini ffi: sections_view returned nothing")
+		msg("ini ffi: sections_into returned nothing")
 		return
 	end
 

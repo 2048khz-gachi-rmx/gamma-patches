@@ -29,10 +29,10 @@
 		end
 	end
 
-	Lifetime: the engine's array is a scratch that the next call of the same kind rewrites, so this copies it into
-	a buffer Lua owns and that buffer is what callers see; it stays valid until the next call of the same kind here
-	(a second sections() reuses the section buffer, a second lines() the line buffer). The strings inside it point
-	into the ini and stay valid while the ini is not written to: do not hold a view across a w_*() call on it.
+	Lifetime: the engine writes into the buffer here and keeps nothing, so the array is ours; it stays valid until
+	the next call of the same kind (a second sections() reuses the section buffer, a second lines() the line buffer).
+	The strings inside it point into the ini and stay valid while the ini is not written to: do not hold a view
+	across a w_*() call on it.
 
 	Convenience iterators (each_line, each_section) call back into Lua per item and are ~5x slower per record; use
 	them for small sections, not for whole-file walks.
@@ -49,40 +49,34 @@ local nri = {}
 
 local SECT = ffi.typeof("nextray_ini_sect*")
 local LINE = ffi.typeof("nextray_ini_line*")
-local SECT_SIZE = ffi.sizeof("nextray_ini_sect")
-local LINE_SIZE = ffi.sizeof("nextray_ini_line")
 
--- One buffer per kind, grown as needed and reused. The engine's array is a scratch, so it is copied out before the
--- next call can rewrite it; the copy is what a caller walks
+-- One buffer per kind, owned here and grown as needed; the engine writes into it and keeps nothing
 local section_buf, section_cap = nil, 0
 local line_buf, line_cap = nil, 0
 
+-- the address of an ffi array as the integer the engine takes (exact: user addresses are far below 2^53)
+local function address_of(buffer)
+	return tonumber(ffi.cast("uintptr_t", buffer))
+end
+
 -- every section of the file, as an array of { name, len }, plus their count
 function nri.sections(ini)
-	local count = ini:section_count()
+	local count = ini:sections_into(0, 0)
 	if count == 0 then
-		return nil, 0
-	end
-	local address = ini:sections_view()
-	if address == 0 then
 		return nil, 0
 	end
 	if count > section_cap then
 		section_cap = count * 2
 		section_buf = ffi.new("nextray_ini_sect[?]", section_cap)
 	end
-	ffi.copy(section_buf, ffi.cast("const void*", address), count * SECT_SIZE)
+	ini:sections_into(address_of(section_buf), section_cap)
 	return ffi.cast(SECT, section_buf), count
 end
 
 -- the lines of one section, as an array of { name, value, name_len, value_len }, plus their count
 function nri.lines(ini, section)
-	-- lines_view first: it is the call that checks the section exists (line_count on a missing one is not defined)
-	local address = ini:lines_view(section)
-	if address == 0 then
-		return nil, 0
-	end
-	local count = ini:line_count(section)
+	-- the engine checks the section exists: a missing one answers 0 and nothing is written
+	local count = ini:lines_into(section, 0, 0)
 	if count == 0 then
 		return nil, 0
 	end
@@ -90,7 +84,7 @@ function nri.lines(ini, section)
 		line_cap = count * 2
 		line_buf = ffi.new("nextray_ini_line[?]", line_cap)
 	end
-	ffi.copy(line_buf, ffi.cast("const void*", address), count * LINE_SIZE)
+	ini:lines_into(section, address_of(line_buf), line_cap)
 	return ffi.cast(LINE, line_buf), count
 end
 

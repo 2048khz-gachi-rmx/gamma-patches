@@ -156,7 +156,7 @@ end
 
 local kind = "original walk"
 local nri = nextray_ini
-if nri and type(ini_items.sections_view) == "function" and type(ini_items.lines_view) == "function" then
+if nri and type(ini_items.sections_into) == "function" and type(ini_items.lines_into) == "function" then
     kind = "ffi walk"
 elseif type(ini_items.lines) == "function" and type(ini_items.section_names) == "function" then
     kind = "bulk walk"
