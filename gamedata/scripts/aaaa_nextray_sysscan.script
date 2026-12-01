@@ -1,0 +1,118 @@
+--[[
+	neXt-Ray: a section's `kind`, `tier` and `quest_item`, read once per load.
+
+	perk_based_artefacts and drx_da_main_artefacts walk every section of system.ltx nine times between them on the
+	way into a level (7 + 2 section_for_each passes over 22,142 sections) and each of those passes asks only these
+	three keys, through SYS_GetParam -> r_string_ex / r_float_ex / r_bool_ex: two Lua calls and one luabind call per
+	section, ~220 ms a load. This walks the file once through the ini-as-memory records (aaaa_nextray_ini) and
+	answers from Lua tables.
+
+	The same answers as the engine calls: exact key names (r_string_ex compares with xr_strcmp, so no case folding),
+	the same defaults (kind "", tier 1, quest_item false), IsBOOL for the bool (on/yes/true/1, after strlwr) and
+	r_float_ex itself for a tier that is not a number.
+
+	nextray_sysscan.kind(sec) / .tier(sec) / .quest(sec)
+	nextray_sysscan.each(fn)  -- fn(section) for every section, in file order, like ini:section_for_each
+]]
+
+local scan = {}
+
+-- no ini-as-memory (an older exe) or no system_ini yet: the original calls, one per section
+local function fallback()
+	scan.kind = function(sec) return SYS_GetParam(0, sec, "kind", "") end
+	scan.tier = function(sec) return SYS_GetParam(2, sec, "tier", 1) end
+	scan.quest = function(sec) return SYS_GetParam(1, sec, "quest_item", false) end
+	scan.each = function(fn) ini_sys:section_for_each(function(sec) fn(sec) return false end) end
+	scan.ready = false
+	nextray_sysscan = scan
+end
+
+local nri = nextray_ini
+if not (nri and ini_sys and type(ini_sys.sections_view) == "function") then
+	fallback()
+	return
+end
+
+local sections, count = nri.sections(ini_sys)
+if not sections then
+	fallback()
+	return
+end
+
+local KIND = { 107, 105, 110, 100 } -- "kind"
+local TIER = { 116, 105, 101, 114 } -- "tier"
+local QUEST = { 113, 117, 101, 115, 116, 95, 105, 116, 101, 109 } -- "quest_item"
+
+local function is(record, bytes, len)
+	if record.name_len ~= len then
+		return false
+	end
+	local name = record.name
+	for i = 1, len do
+		if name[i - 1] ~= bytes[i] then
+			return false
+		end
+	end
+	return true
+end
+
+-- CInifile::r_bool: strlwr, then IsBOOL (on / yes / true / 1)
+local function is_bool(value)
+	value = value:lower()
+	return value == "on" or value == "yes" or value == "true" or value == "1"
+end
+
+local kinds, tiers, quests, names = {}, {}, {}, {}
+
+local timer = profile_timer()
+timer:start()
+for i = 0, count - 1 do
+	local sec = nri.section_name(sections[i])
+	names[i + 1] = sec
+	local lines, n = nri.lines(ini_sys, sec)
+	if lines then
+		local kind, tier, quest
+		for j = 0, n - 1 do
+			local record = lines[j]
+			local len = record.name_len
+			if len == 4 then
+				if is(record, KIND, 4) then
+					kind = nri.value(record)
+				elseif is(record, TIER, 4) then
+					tier = tonumber(nri.value(record))
+					if not tier then
+						-- r_float_ex's own parse, for a value tonumber() would not take
+						tier = ini_sys:r_float_ex(sec, "tier", 1)
+					end
+				end
+			elseif len == 10 and is(record, QUEST, 10) then
+				quest = is_bool(nri.value(record))
+			end
+		end
+		if kind then kinds[sec] = kind end
+		if tier then tiers[sec] = tier end
+		if quest then quests[sec] = true end
+	end
+end
+timer:stop()
+
+local function count_of(t)
+	local n = 0
+	for _ in pairs(t) do n = n + 1 end
+	return n
+end
+
+scan.kind = function(sec) return kinds[sec] or "" end
+scan.tier = function(sec) return tiers[sec] or 1 end
+scan.quest = function(sec) return quests[sec] == true end
+scan.each = function(fn)
+	for i = 1, #names do
+		fn(names[i])
+	end
+end
+scan.ready = true
+
+nextray_sysscan = scan
+
+log(string.format("* [neXt-Ray perf] sysscan: %d sections, %d with kind, %d with tier, %d quest items, %.2f ms",
+	count, count_of(kinds), count_of(tiers), count_of(quests), timer:time() / 1000))
