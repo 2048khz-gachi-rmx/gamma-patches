@@ -29,10 +29,10 @@
 		end
 	end
 
-	Lifetime: an array stays valid until the same function is called again (a second sections_view() replaces the
-	first array, a second lines_view() the first line array, on any ini: system_ini() hands the scripts a plain
-	CInifile, so the engine keeps one array of each kind), and the strings inside it stay valid while the ini is
-	not written to. Do not hold a view across a w_*() call on the same ini.
+	Lifetime: an array stays valid until the same function is called again on that ini (a second sections_view()
+	replaces the first array, a second lines_view() the first line array), and the strings inside it stay valid
+	while the ini is not written to. Do not hold a view across a w_*() call on the same ini. The engine keeps the
+	arrays per ini, keyed by it, and drops them when the script engine recreates its Lua state.
 
 	Convenience iterators (each_line, each_section) call back into Lua per item and are ~5x slower per record; use
 	them for small sections, not for whole-file walks.
