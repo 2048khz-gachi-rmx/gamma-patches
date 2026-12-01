@@ -1,0 +1,290 @@
+local common = animation_common
+
+-- neXt-Ray detour of "92- Vityaz Replacer Remake - Blackgrowl"'s aol_anim_transitions.script (the copy MO2 resolves
+-- for this install), same tables, one change: the scan. The original walked every line of every *_hud section of
+-- system.ltx to keep the ts_strict_* / ts_pattern_* ones (457,276 lines read, 7,973 kept, ~140 ms per level load, all
+-- of it through section_for_each + line_count + r_line_ex = one luabind call per line).
+-- The scan now reads the same data through aaaa_nextray_ini.script: the engine hands over arrays of records
+-- (name/value pointers + lengths) and everything is decided here -- which sections are *_hud, which lines are ts_*.
+-- Nothing is filtered in C++, and only the ~7,973 kept values become Lua strings.
+-- Falls back to the native bulk walk (ini:section_names/ini:lines) or to the original walk on an exe without them.
+
+valid_anims = {}
+local mutate_anim = animation_common.mutate_anim
+function animation_common.mutate_anim(anm_table, anm_suffix, section)
+    table.insert(valid_anims, anm_suffix)
+    return mutate_anim(anm_table, anm_suffix, section)
+end
+
+transitions = {
+}
+
+function add_strict_transition(hud_section, start_anm, end_anm, transition_anm)
+    if not (hud_section and start_anm and end_anm and transition_anm) then
+        printf("[ERROR] aol_anim_transitions: Could not add new transition (a parameter was nil)")
+        return
+    end
+
+    -- Make sure transitions is properly set as a table of tables
+    transitions[hud_section] = transitions[hud_section] or {}
+    transitions[hud_section][start_anm] = transitions[hud_section][start_anm] or {}
+    
+    transitions[hud_section][start_anm][end_anm] = transition_anm
+end
+
+pattern_transitions = {
+}
+
+function add_pattern_transition(hud_section, start_anm, end_anm, transition_anm, priority)
+    priority = priority or 25565
+    if not (hud_section and start_anm and end_anm and transition_anm) then
+        printf("[ERROR] aol_anim_transitions: Could not add new transition (a parameter was nil)")
+        return
+    end
+
+    pattern_transitions[hud_section] = pattern_transitions[hud_section] or {}
+    table.insert(pattern_transitions[hud_section], {
+        ["start_anm"] = start_anm, 
+        ["end_anm"] = end_anm,
+        ["transition_anm"] = transition_anm,
+        ["priority"] = priority
+    })
+end
+
+local ini_items = ini_file("system.ltx")
+
+local function add_transitions(section, id, value)
+    if id:match("^ts_strict_") then
+        local anm_names = str_explode(value,",")
+        add_strict_transition(section, anm_names[1], anm_names[2], anm_names[3])
+    elseif id:match("^ts_pattern_") then
+        local anm_names = str_explode(value,",")
+        add_pattern_transition(section, anm_names[1], anm_names[2], anm_names[3], anm_names[4])
+    end
+end
+
+-- FFI: one call for the section names, one per section for its lines, and the walking happens here. The engine
+-- returns record arrays over its own memory (see aaaa_nextray_ini.script), so a line costs a pointer step and a
+-- length check, and only the kept ones cost a string.
+local function walk_ffi(nri)
+    local timer = profile_timer()
+
+    timer:start()
+    local sections, count = nri.sections(ini_items)
+    timer:stop()
+    local ms_names = timer:time() / 1000
+
+    timer:start()
+    local hud = {}
+    if sections then
+        for i = 0, count - 1 do
+            if nri.ends_with(sections[i], "_hud") then
+                hud[#hud + 1] = i
+            end
+        end
+    end
+    timer:stop()
+    local ms_match = timer:time() / 1000
+
+    timer:start()
+    local lines = 0
+    for k = 1, #hud do
+        local section = nri.section_name(sections[hud[k]])
+        local records, in_section = nri.lines(ini_items, section)
+        if records then
+            for j = 0, in_section - 1 do
+                local record = records[j]
+                if nri.starts(record, "ts_") then
+                    add_transitions(section, nri.name(record), nri.value(record))
+                    lines = lines + 1
+                end
+            end
+        end
+    end
+    timer:stop()
+
+    return count, #hud, lines, ms_names, ms_match, timer:time() / 1000
+end
+
+-- one C++ call per section, only the ts_* lines come back: buf[1],buf[2] = name,value of the first, and so on
+local function walk_bulk()
+    local names, buf = {}, {}
+    local timer = profile_timer()
+
+    timer:start()
+    local sections = ini_items:section_names(names)
+    timer:stop()
+    local ms_names = timer:time() / 1000
+
+    timer:start()
+    local hud = {}
+    for i = 1, sections do
+        if names[i]:match("_hud$") then hud[#hud + 1] = names[i] end
+    end
+    timer:stop()
+    local ms_match = timer:time() / 1000
+
+    timer:start()
+    local lines = 0
+    for i = 1, #hud do
+        local n = ini_items:lines(hud[i], "ts_", buf)
+        for j = 1, n do
+            add_transitions(hud[i], buf[j * 2 - 1], buf[j * 2])
+        end
+        lines = lines + n
+    end
+    timer:stop()
+
+    return sections, #hud, lines, ms_names, ms_match, timer:time() / 1000
+end
+
+-- the original: every line of every *_hud section, one luabind call per line
+local function walk_original()
+    local function itr(section)
+        local is_hud_section = section:match('_hud$')
+        if is_hud_section then
+            local line_count = ini_items:line_count(section)
+            for i=0,line_count-1 do
+                local result, id, value	= ini_items:r_line_ex(section,i,"","")
+                add_transitions(section, id, value)
+            end
+        end
+        return false
+    end
+    ini_items:section_for_each(itr)
+end
+
+local kind = "original walk"
+local nri = nextray_ini
+if nri and type(ini_items.sections_into) == "function" and type(ini_items.lines_into) == "function" then
+    kind = "ffi walk"
+elseif type(ini_items.lines) == "function" and type(ini_items.section_names) == "function" then
+    kind = "bulk walk"
+end
+
+local timer = profile_timer()
+timer:start()
+local sections, hud, lines, ms_names, ms_match, ms_lines
+if kind == "ffi walk" then
+    sections, hud, lines, ms_names, ms_match, ms_lines = walk_ffi(nri)
+elseif kind == "bulk walk" then
+    sections, hud, lines, ms_names, ms_match, ms_lines = walk_bulk()
+else
+    walk_original()
+end
+timer:stop()
+
+local function keys(t)
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+end
+
+log(string.format("* [neXt-Ray perf] aol transitions by %s: %d sections, %d _hud, %d ts_* lines, %d strict + %d pattern sections, %.2f ms (names %.2f, match %.2f, lines %.2f)",
+    kind,
+    sections or 0, hud or 0, lines or 0,
+    keys(transitions), keys(pattern_transitions),
+    timer:time() / 1000,
+    ms_names or 0, ms_match or 0, ms_lines or 0))
+
+table.sort(pattern_transitions, function(a,b) return a["priority"] < b["priority"] end)
+
+local previous_anms = {}
+
+function set_strict_transition(anm_table, hud_section)
+    -- Make sure item has transitions
+    local item_transitions = transitions[hud_section]
+	if not (item_transitions) then
+        -- previous_anms[hud_section] = anm_table.anm_name
+        return false
+    end
+
+    -- Make sure there is a previous anm to check
+    local start_anm = previous_anms[hud_section]
+    if not start_anm then
+        -- previous_anms[hud_section] = anm_table.anm_name
+        return false
+    end
+
+    -- Get transition anm from table
+    local end_anm = anm_table.anm_name
+    local transition_anm = item_transitions[start_anm] and item_transitions[start_anm][end_anm]
+    if not (transition_anm) then
+        -- previous_anms[hud_section] = anm_table.anm_name
+        return false
+    end
+
+    -- Re-add valid suffixes from previous mutations
+    for i, anm_suffix in ipairs(valid_anims) do
+        if animation_common.has_animation(hud_section, transition_anm .. anm_suffix) then
+            transition_anm = transition_anm .. anm_suffix
+        end
+    end
+
+    anm_table.anm_name = transition_anm
+    return true
+end
+
+function set_pattern_transition(anm_table, hud_section)
+    -- Make sure item has transitions
+    local item_transitions = pattern_transitions[hud_section]
+    if not item_transitions then
+        return false
+    end
+
+    -- Make sure there is a previous anm to check
+    local start_anm = previous_anms[hud_section]
+    if not start_anm then
+        -- previous_anms[hud_section] = anm_table.anm_name
+        return false
+    end
+
+    
+    local end_anm = anm_table.anm_name
+    for _, transition in ipairs(item_transitions) do
+        local transition_anm = transition["transition_anm"]
+        -- Re-add valid suffixes from previous mutations
+        for i, anm_suffix in ipairs(valid_anims) do
+            if animation_common.has_animation(hud_section, transition_anm .. anm_suffix) then
+                transition_anm = transition_anm .. anm_suffix
+            end
+        end
+
+        if end_anm:match(transition["end_anm"]) and
+           start_anm:match(transition["start_anm"]) and
+           start_anm ~= transition_anm and
+           end_anm ~= transition_anm and 
+           start_anm ~= end_anm then
+
+            anm_table.anm_name = transition_anm
+            return true
+        end
+    end
+    return false
+end
+
+function anm_transitions(anm_table, item)
+    -- printf("ITEM: " .. item:section() .. " | ANM: " .. anm_table.anm_name)
+    local hud_section = SYS_GetParam(0, item:section(), "hud", nil)
+    if not hud_section then
+        return
+    end
+
+    local has_strict_transition = set_strict_transition(anm_table, hud_section)
+    
+    if not has_strict_transition then
+        set_pattern_transition(anm_table, hud_section)
+    end
+    
+    -- Track now playing animation
+    previous_anms[hud_section] = anm_table.anm_name
+
+    -- Clear valid anims
+    valid_anims = {}
+
+    -- printf("ITEM: " .. item:section() .. " | ANM: " .. anm_table.anm_name)
+end
+
+function on_game_start()
+	common.add_anim_mutator(anm_transitions, 999)
+end 

@@ -1,0 +1,211 @@
+--[[
+	neXt-Ray: reading an ini as memory.
+
+	The engine hands over plain arrays of records -- a name pointer and a length, a value pointer and a length --
+	and everything else happens here: which sections to look at, which lines to keep, what to build from them.
+	There is no filtering on the C++ side and no serialised format: ffi.cast turns the address into an array of
+	structs and Lua walks it, so the only values that cost a string are the ones a script actually keeps.
+
+	Why bother: an ordinary read costs one luabind call and two string interns per value (~80 ns), and a level
+	load walks hundreds of thousands of lines. Walking the records here costs a pointer arithmetic step per line.
+
+	Keep the cdef below identical, and in the same order, to nextray_ini_sect / nextray_ini_line in
+	src/xrServerEntities/script_ini_file.h.
+
+	Usage:
+
+	local nri = nextray_ini
+	local secs, n = nri.sections(ini)			-- cdata array, count
+	for i = 0, n - 1 do
+		local s = secs[i]				-- { name, len }
+		if nri.ends_with(s, "_hud") then
+			local lines, m = nri.lines(ini, nri.section_name(s))
+			for j = 0, m - 1 do
+				local l = lines[j]			-- { name, value, name_len, value_len }
+				if nri.starts(l, "ts_") then
+					local key, val = nri.name(l), nri.value(l)
+				end
+			end
+		end
+	end
+
+	Lifetime: the engine writes into the buffer here and keeps nothing, so the array is ours; it stays valid until
+	the next call of the same kind (a second sections() reuses the section buffer, a second lines() the line buffer).
+	The strings inside it point into the ini and stay valid while the ini is not written to: do not hold a view
+	across a w_*() call on it.
+
+	Convenience iterators (each_line, each_section) call back into Lua per item and are ~5x slower per record; use
+	them for small sections, not for whole-file walks.
+]]
+
+local ffi = require("ffi")
+
+ffi.cdef[[
+typedef struct { const char* name; uint32_t len; } nextray_ini_sect;
+typedef struct { const char* name; const char* value; uint32_t name_len; uint32_t value_len; } nextray_ini_line;
+]]
+
+local nri = {}
+
+local SECT = ffi.typeof("nextray_ini_sect*")
+local LINE = ffi.typeof("nextray_ini_line*")
+
+-- One buffer per kind, owned here and grown as needed. The engine writes what fits and answers the full count, so a
+-- normal section costs one call: the buffers start generous (a section rarely has more than 2048 lines) and are only
+-- replaced when a section or file outgrows them, which costs one extra call for that one file
+local section_buf, section_cap = nil, 0
+local line_buf, line_cap = nil, 0
+
+local SECTION_CAP = 8192	-- 128 KB: a file with more sections than this (system.ltx has 22k) grows it once, per target
+local LINE_CAP = 2048		-- 49 KB
+
+-- the address of an ffi array as the integer the engine takes (exact: user addresses are far below 2^53)
+local function address_of(buffer)
+	return tonumber(ffi.cast("uintptr_t", buffer))
+end
+
+-- every section of the file, as an array of { name, len }, plus their count
+function nri.sections(ini)
+	if not section_buf then
+		section_cap = SECTION_CAP
+		section_buf = ffi.new("nextray_ini_sect[?]", section_cap)
+	end
+
+	local count = ini:sections_into(address_of(section_buf), section_cap)
+	if count == 0 then
+		return nil, 0
+	end
+	if count > section_cap then
+		section_cap = count
+		section_buf = ffi.new("nextray_ini_sect[?]", section_cap)
+		ini:sections_into(address_of(section_buf), section_cap)
+	end
+	return ffi.cast(SECT, section_buf), count
+end
+
+-- the lines of one section, as an array of { name, value, name_len, value_len }, plus their count
+function nri.lines(ini, section)
+	if not line_buf then
+		line_cap = LINE_CAP
+		line_buf = ffi.new("nextray_ini_line[?]", line_cap)
+	end
+
+	-- the engine checks the section exists: a missing one answers 0 and writes nothing
+	local count = ini:lines_into(section, address_of(line_buf), line_cap)
+	if count == 0 then
+		return nil, 0
+	end
+	if count > line_cap then
+		line_cap = count
+		line_buf = ffi.new("nextray_ini_line[?]", line_cap)
+		ini:lines_into(section, address_of(line_buf), line_cap)
+	end
+	return ffi.cast(LINE, line_buf), count
+end
+
+-- A section record and a line record both keep a name, but at different offsets (the line record carries a value
+-- between them), and LuaJIT refuses to read a field a struct does not have. So the two are not interchangeable:
+-- section_name() takes a section, name()/value() take a line, and the prefix tests take the name and its length.
+
+-- the name of a section record
+function nri.section_name(section)
+	return ffi.string(section.name, section.len)
+end
+
+-- the name and the value of a line record; call them only for the records you keep
+function nri.name(record)
+	return ffi.string(record.name, record.name_len)
+end
+
+function nri.value(record)
+	return ffi.string(record.value, record.value_len)
+end
+
+local function bytes_of(text)
+	local out = {}
+	for i = 1, #text do
+		out[i] = string.byte(text, i)
+	end
+	return out
+end
+
+-- One prefix is remembered, not a table of them: LuaJIT keeps string keys in a weak table forever (strings are not
+-- collected objects in Lua 5.1), so a cache keyed by prefix would only ever grow. A hot loop uses one prefix, and
+-- comparing interned strings is a pointer compare.
+local last_prefix, last_bytes
+local function bytes_for(prefix)
+	if prefix ~= last_prefix then
+		last_prefix, last_bytes = prefix, bytes_of(prefix)
+	end
+	return last_bytes
+end
+
+-- does a name of this length start with prefix, without making a string out of it
+function nri.name_starts(name, length, prefix)
+	local want = #prefix
+	if length < want then
+		return false
+	end
+	local bytes = bytes_for(prefix)
+	for i = 1, want do
+		if name[i - 1] ~= bytes[i] then
+			return false
+		end
+	end
+	return true
+end
+
+-- does a name of this length end with suffix, without making a string out of it
+function nri.name_ends(name, length, suffix)
+	local want = #suffix
+	if length < want then
+		return false
+	end
+	local bytes = bytes_for(suffix)
+	local offset = length - want
+	for i = 1, want do
+		if name[offset + i - 1] ~= bytes[i] then
+			return false
+		end
+	end
+	return true
+end
+
+-- the two above, for a line record (ts_*) and for a section record (*_hud)
+function nri.starts(record, prefix)
+	return nri.name_starts(record.name, record.name_len, prefix)
+end
+
+function nri.ends_with(section, suffix)
+	return nri.name_ends(section.name, section.len, suffix)
+end
+
+-- convenience: fn(name, len) for every section, stops when fn returns true
+function nri.each_section(ini, fn)
+	local sections, count = nri.sections(ini)
+	if not sections then
+		return
+	end
+	for i = 0, count - 1 do
+		local section = sections[i]
+		if fn(nri.section_name(section)) == true then
+			return
+		end
+	end
+end
+
+-- convenience: fn(name, value) for every line of a section, stops when fn returns true
+function nri.each_line(ini, section_name, fn)
+	local lines, count = nri.lines(ini, section_name)
+	if not lines then
+		return
+	end
+	for i = 0, count - 1 do
+		local line = lines[i]
+		if fn(nri.name(line), nri.value(line)) == true then
+			return
+		end
+	end
+end
+
+_G.nextray_ini = nri
