@@ -4505,13 +4505,21 @@ local degradation_time_interval = 20
 
 degradation_valid_artys = (function()
 	local t = {}
+	local timer = profile_timer()
+	timer:start()
+	local seen, kept = 0, 0
 	sec_scan.each(function(sec)
+		seen = seen + 1
 		local s = get_artefact_from_container(sec)
 		if 	sec_scan.kind(s) == "i_arty_junk" and
 			not (s == "af_lucifer" or s == "af_star_phantom") then
 			t[sec] = true
+			kept = kept + 1
 		end
 	end)
+	timer:stop()
+	log(string.format("* [neXt-Ray perf] degradation_valid_artys: %d sections, %d kept, %.1f ms",
+		seen, kept, timer:time() / 1000))
 	return t
 end)()
 
